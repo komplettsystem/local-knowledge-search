@@ -10,7 +10,7 @@ import time
 import numpy as np
 from fastembed import TextEmbedding
 
-from lib import INDEX_DIR, load_corpus, save_json
+from lib import INDEX_DIR, load_corpus, save_json, searchable_text
 
 EMBED_CACHE_PATH = INDEX_DIR / "embed_cache.npz"
 
@@ -30,7 +30,7 @@ def main():
     to_embed = [r for r in records if r["hash"] not in cache]
     if to_embed:
         model = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
-        texts = [r["text"] for r in to_embed]
+        texts = [searchable_text(r) for r in to_embed]
         vectors = list(model.embed(texts))
         for r, v in zip(to_embed, vectors):
             cache[r["hash"]] = np.asarray(v, dtype=np.float32)

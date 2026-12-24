@@ -15,7 +15,7 @@ import numpy as np
 from fastembed import TextEmbedding
 from mcp.server.fastmcp import FastMCP
 
-from lib import tokenize, BM25, INDEX_DIR
+from lib import tokenize, BM25, INDEX_DIR, searchable_text
 
 RRF_K = 60
 TOP_N_PER_METHOD = 30
@@ -122,20 +122,22 @@ def _read_index():
     norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
     embeddings = embeddings / norms
-    bm25 = BM25([tokenize(r["text"]) for r in records])
-    return records, embeddings, bm25
+    bm25 = BM25([tokenize(searchable_text(r)) for r in records])
+    # Coverage counts a chunk's own words only: counting its context too made
+    # more questions with no answer in the corpus read STRONG.
+    chunk_terms = [set(tokenize(r["text"])) for r in records]
+    return dict(records=records, embeddings=embeddings, bm25=bm25, chunk_terms=chunk_terms)
 
 
 def _load_index():
     signature = _index_signature()
-    records, embeddings, bm25 = _read_index()
+    index = _read_index()
     embedder = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
     reranker = None
     if RERANK_MODEL.lower() not in ("", "off", "none"):
         from fastembed.rerank.cross_encoder import TextCrossEncoder
         reranker = TextCrossEncoder(model_name=RERANK_MODEL)
-    _state.update(records=records, embeddings=embeddings, bm25=bm25, embedder=embedder, reranker=reranker,
-                  signature=signature)
+    _state.update(index, embedder=embedder, reranker=reranker, signature=signature)
 
 
 def _refresh_index():
@@ -146,8 +148,7 @@ def _refresh_index():
     signature = _index_signature()
     if signature == _state.get("signature"):
         return
-    records, embeddings, bm25 = _read_index()
-    _state.update(records=records, embeddings=embeddings, bm25=bm25, signature=signature)
+    _state.update(_read_index(), signature=signature)
 
 
 def _verdict(z_best: float, coverage_best: float, absent_mass: float, rerank_top: float | None = None) -> str:
@@ -228,7 +229,7 @@ def _search(query: str, top_k: int) -> dict:
     results = []
     for rank, (idx, score) in enumerate(best, start=1):
         r = records[idx]
-        tf = bm25.term_freqs[idx]
+        tf = _state["chunk_terms"][idx]
         matched_terms = [t for t in distinct_terms if t in tf]
         coverage = sum(term_idf[t] for t in matched_terms) / total_idf_mass
         matched_rare = [t for t in rare_terms if t in tf]
@@ -236,7 +237,7 @@ def _search(query: str, top_k: int) -> dict:
         results.append({
             "path": r["path"],
             "chunk_index": r["chunk_index"],
-            "content": r["text"],
+            "content": searchable_text(r),
             "score": round(score, 5),
             "rank": rank,
             "bm25": round(float(bm25_scores[idx]), 4),

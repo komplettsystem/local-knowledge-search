@@ -239,6 +239,64 @@ def test_server_follows_a_file_that_lists_the_index_folders():
                     os.environ[name] = value
 
 
+def _with_corpus(files, context):
+    """load_corpus() over a temporary folder of files, with chunk context on or off."""
+    old = lib.CONTENT_ROOT, lib.EXCLUDE_FILE, lib.CHUNK_CONTEXT
+    with tempfile.TemporaryDirectory() as d:
+        for name, text in files.items():
+            (Path(d) / name).write_text(text)
+        lib.CONTENT_ROOT, lib.EXCLUDE_FILE, lib.CHUNK_CONTEXT = Path(d), Path(d) / "none", context
+        try:
+            return lib.load_corpus()
+        finally:
+            lib.CONTENT_ROOT, lib.EXCLUDE_FILE, lib.CHUNK_CONTEXT = old
+
+
+def test_chunk_context_names_file_title_and_section():
+    files = {"cv.md": "intro\n# Jane Doe\nhello\n## Profile\n" + "x" * 2000, "plain.md": "no heading"}
+    off, on = _with_corpus(files, False), _with_corpus(files, True)
+    assert all("context" not in r for r in off), "off by default: records must stay as they were"
+    assert [r["text"] for r in on] == [r["text"] for r in off], "context must not change the chunks"
+    assert not {r["hash"] for r in on} & {r["hash"] for r in off}, "changed text must be embedded again"
+    ctx = [r["context"].strip() for r in on]
+    assert ctx[0] == "File: cv.md. Title: Jane Doe", ctx[0]  # before the first heading
+    assert ctx[1] == "File: cv.md. Title: Jane Doe", ctx[1]  # the title is not repeated as a section
+    # every window of a long section keeps the heading, not only the first
+    assert len(ctx) > 5 and set(ctx[2:-1]) == {"File: cv.md. Title: Jane Doe. Section: Profile"}, ctx
+    assert ctx[-1] == "File: plain.md", ctx[-1]
+
+
+def test_chunk_context_is_searched_but_not_counted_in_coverage():
+    import json
+    import numpy as np
+
+    records = [{"path": f"p{i}.md", "chunk_index": 0, "text": "salary table", "hash": str(i)} for i in range(3)]
+    records[1]["context"] = "File: zebra.md\n\n"
+
+    class FakeEmbedder:
+        def embed(self, texts):
+            return [np.ones(2, dtype=np.float32) for _ in texts]
+
+    saved, saved_dir = dict(server._state), server.INDEX_DIR
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "records.json").write_text(json.dumps(records))
+        np.save(Path(d) / "embeddings.npy", np.ones((3, 2), dtype=np.float32))
+        try:
+            server.INDEX_DIR = Path(d)
+            server._state.clear()
+            server._refresh_index()
+            server._state["embedder"] = FakeEmbedder()
+            out = server._search("zebra", 3)
+        finally:
+            server.INDEX_DIR = saved_dir
+            server._state.clear()
+            server._state.update(saved)
+    top = out["results"][0]
+    assert top["path"] == "p1.md" and top["bm25"] > 0, "a word in the context must be found"
+    assert top["content"] == "File: zebra.md\n\nsalary table"
+    assert out["coverage_best"] == 0, "the context must not count as coverage"
+
+
 def test_live_index_confirmed_miss_is_weak():
     miss_query, absent, hit_query = _env("LKS_MISS_QUERY", "LKS_MISS_ABSENT_TERMS", "LKS_HIT_QUERY")
     server._load_index()
@@ -288,6 +346,8 @@ if __name__ == "__main__":
         test_running_server_picks_up_a_rebuilt_index,
         test_server_composes_several_index_folders_into_one,
         test_server_follows_a_file_that_lists_the_index_folders,
+        test_chunk_context_names_file_title_and_section,
+        test_chunk_context_is_searched_but_not_counted_in_coverage,
         test_live_index_confirmed_miss_is_weak,
         test_z_and_coverage_best_are_independent_maxima,
     ]

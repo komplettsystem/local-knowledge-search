@@ -31,6 +31,15 @@ mechanism**. It indexes whatever folder of markdown files you point it at.
 - **Chunking** (`lib.py`): splits each file on `#`/`##` headings, then
   further splits any section longer than ~1200 characters into overlapping
   ~800-character windows.
+- **Chunk context** (optional, off by default): with `LKS_CHUNK_CONTEXT=1` set
+  for `build_index.py`, each chunk is stored with its file path, the file's
+  title and its section heading. They are searched, embedded, reranked and
+  returned with the chunk, but not counted in the coverage signal. This helps
+  when a question names the document and the chunk itself doesn't. Measured on
+  this author's notes: a file holding the answer ranked first on 17 of 22
+  fresh questions instead of 14, and on 70 of 83 older ones instead of 67, so
+  a small gain. Switching it re-embeds every chunk once; a server started
+  before the update should be restarted.
 - **Keyword search**: a from-scratch BM25Okapi implementation (`lib.py`,
   `BM25` class) — no external dependency for this part.
 - **Vector search**: each chunk is embedded with `BAAI/bge-small-en-v1.5` via

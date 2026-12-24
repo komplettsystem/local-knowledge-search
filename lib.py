@@ -27,6 +27,12 @@ EXCLUDE_FILE = PROJECT_ROOT / "exclude.conf"
 CHUNK_TARGET_CHARS = 800
 CHUNK_OVERLAP_CHARS = 100
 
+# LKS_CHUNK_CONTEXT=1, read by build_index.py: store the file path, the file's
+# title and the section heading with each chunk. Off by default. Without it a
+# chunk doesn't say which file it is from, and the later windows of a long
+# section lose their heading. Switching it re-embeds every chunk once.
+CHUNK_CONTEXT = os.environ.get("LKS_CHUNK_CONTEXT", "") == "1"
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
@@ -34,36 +40,60 @@ def tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
-def chunk_markdown(text: str) -> list[str]:
-    """Split on top-level/second-level headings, then further split long
-    sections into overlapping windows so no chunk is too large to embed well."""
-    sections: list[str] = []
-    current: list[str] = []
+def _split_sections(text: str) -> list[tuple[str, str]]:
+    """(heading, section text) pairs, split at # and ## headings. Text before
+    the first heading has an empty heading."""
+    sections: list[tuple[str, str]] = []
+    heading, current = "", []
     for line in text.splitlines():
-        if re.match(r"^#{1,2}\s", line) and current:
-            sections.append("\n".join(current))
-            current = [line]
-        else:
-            current.append(line)
+        is_heading = re.match(r"^#{1,2}\s", line)
+        if is_heading and current:
+            sections.append((heading, "\n".join(current)))
+            current = []
+        if is_heading:
+            heading = line.lstrip("# ").strip()
+        current.append(line)
     if current:
-        sections.append("\n".join(current))
+        sections.append((heading, "\n".join(current)))
+    return sections
 
-    chunks: list[str] = []
-    for section in sections:
+
+def chunk_markdown(text: str) -> list[tuple[str, str]]:
+    """(section heading, chunk) pairs. Split on top-level/second-level headings,
+    then further split long sections into overlapping windows so no chunk is
+    too large to embed well."""
+    chunks: list[tuple[str, str]] = []
+    for heading, section in _split_sections(text):
         section = section.strip()
         if not section:
             continue
         if len(section) <= CHUNK_TARGET_CHARS * 1.5:
-            chunks.append(section)
+            chunks.append((heading, section))
             continue
         start = 0
         while start < len(section):
             end = start + CHUNK_TARGET_CHARS
-            chunks.append(section[start:end])
+            chunks.append((heading, section[start:end]))
             if end >= len(section):
                 break
             start = end - CHUNK_OVERLAP_CHARS
     return chunks
+
+
+def chunk_context(rel_path: str, title: str, heading: str) -> str:
+    """The line put in front of a chunk when CHUNK_CONTEXT is on."""
+    parts = [f"File: {rel_path}"]
+    if title:
+        parts.append(f"Title: {title}")
+    if heading and heading != title:
+        parts.append(f"Section: {heading}")
+    return ". ".join(parts) + "\n\n"
+
+
+def searchable_text(record: dict) -> str:
+    """What is embedded, keyword-searched, reranked and returned: the chunk,
+    after its context if the index was built with one."""
+    return record.get("context", "") + record["text"]
 
 
 def load_excludes(path: Path) -> list[str]:
@@ -78,7 +108,8 @@ def is_excluded(rel_path: str, prefixes: list[str]) -> bool:
 
 
 def load_corpus() -> list[dict]:
-    """Return one dict per chunk: {path, chunk_index, text, hash}."""
+    """Return one dict per chunk: {path, chunk_index, text, hash}, plus context
+    when CHUNK_CONTEXT is on."""
     excludes = load_excludes(EXCLUDE_FILE)
     records = []
     for path in sorted(CONTENT_ROOT.rglob("*.md")):
@@ -89,14 +120,14 @@ def load_corpus() -> list[dict]:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        for i, chunk in enumerate(chunk_markdown(text)):
-            h = hashlib.sha256(chunk.encode("utf-8")).hexdigest()[:16]
-            records.append({
-                "path": rel_path,
-                "chunk_index": i,
-                "text": chunk,
-                "hash": h,
-            })
+        m = re.search(r"^#\s+(.+)$", text, re.M)
+        title = m.group(1).strip() if m else ""
+        for i, (heading, chunk) in enumerate(chunk_markdown(text)):
+            rec = {"path": rel_path, "chunk_index": i, "text": chunk}
+            if CHUNK_CONTEXT:
+                rec["context"] = chunk_context(rel_path, title, heading)
+            rec["hash"] = hashlib.sha256(searchable_text(rec).encode("utf-8")).hexdigest()[:16]
+            records.append(rec)
     return records
 
 
