@@ -123,6 +123,18 @@ partly: on a 143-question test set `STRONG` was right 38 times and wrong 21
 times, against 34 and 38 with the reranker off. The cut-off was fitted on
 that set, so treat it as provisional.
 
+Measured again on 2026-12-24 with chunk context on (it is off by default), `STRONG` depends heavily on what is asked:
+
+| | `STRONG` right | `STRONG` wrong |
+|---|---|---|
+| 216 test questions (the 143 above plus later batches) | 61 | 35 |
+| 120 real searches by this author's agents | 72 | 6 |
+| the same 120 searches without chunk context | 65 | 16 |
+
+The test questions are mostly full questions, about half of them with no answer in the notes and many built to look answerable; most of the 35 are of that kind. Real searches look different: of 371 found in the session transcripts, only 6 were questions, the rest keywords or names. So check the label on the searches your own agents send, not only on written questions.
+
+Limits: "right" means the first file holds what was looked for at least partly; one model judged each real search, and 28 of the 78 `STRONG` ones are marked unsure; some notes are newer than the searches that now find them, which lifts both rows of real searches. For a specific fact that may not be in the notes, read the chunk whatever the label says.
+
 **Reranking** (`server.py`, unlike the signals above, adds a fitted constant
 and latency): the fused top 20 chunks are scored by a small local
 cross-encoder (`Xenova/ms-marco-MiniLM-L-12-v2`, 0.12 GB, via fastembed),
